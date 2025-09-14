@@ -1,305 +1,167 @@
-% close all;
-clear;
+function result = run_beamforming(options)
+% Calibrate a four-channel receiver and optionally beamform a saved capture.
+% run_beamforming() plots the included CW sweep. See README for capture input.
+arguments
+    options.DataDir (1,1) string = fullfile(fileparts(mfilename('fullpath')), 'example')
+    options.GridStep (1,1) double {mustBeInteger, mustBePositive} = 10
+    options.Capture (1,1) string = ""
+    options.Record (1,1) double {mustBeInteger, mustBePositive} = 20
+    options.LookAngle (1,1) double {mustBeInteger} = 2
+    options.Components (1,1) double {mustBeMember(options.Components,1:3)} = 3
+    options.PeakRank (1,1) double {mustBeInteger, mustBeNonnegative} = 0
+    options.IQ (1,1) logical = true
+    options.SignalSteps (1,:) double {mustBeFinite, mustBePositive, mustBeNonempty} = 1e-10
+    options.Plot (1,1) logical = true
+end
+
+%% Array and calibration grid
 fc = 28e9;
-lambda = physconst('LightSpeed')/fc;
-d = lambda/2;
 fs = 250e6;
-ula = phased.ULA('NumElements',4,'ElementSpacing',d);
-IF = 0;
-
-p = pattern(ula,fc,-90:0.5:90, 0,'Type', 'directivity','CoordinateSystem','polar');
+lambda = 299792458 / fc;
+d = lambda/2;
 num_elements = 4;
-reference_ant = 1;
-data_dir = fullfile(fileparts(mfilename('fullpath')), 'data');
-sig_temp = load(fullfile(data_dir, 'phase_cal', '0.mat'), 'rawData');
-sig = (sig_temp.rawData);
-% sig = hilbert(sig);
-% sig = demodulate_to_baseband(sig, IF, fs);
-
-t = (1:1:length(sig(:,1)))*1/fs;
-
-figure;
-plot(t,real(sig(:,:)));
-legend('1','2','3','4');
-xlabel('time (sec)');
-ylabel('Amp (V)');
-axis tight
-grid on;
-ft1 = fft(sig(:,1));
-% ft1(floor(end/2+1):end) = 0;
-sig(:,1) = ifft(ft1);
-plot(linspace(-fs/(2*1e6),fs/(2*1e6),length(sig(:,1))),medfilt1(db(abs(fftshift(fft(sig(:,:))))),400));
-xlabel('freq (MHz)');
-ylabel('|FFT|');
-xlim([-100, 100]);
-ylim([70, 120]);
-% axis tight
-grid on;
-
-%%
-% Use CW signal at IF freq to estimate phase pattern
-max_aperature = 60;
-scanning_resolution = 5;
-interpulation_resolution = 1;
-IF_sig = -30e6;
-BW = 1e6;
-x = -max_aperature:scanning_resolution:max_aperature;
-calibration_w = zeros(num_elements,length(x));
-clear meas_mat
-for k=1:length(x)
-    sig = [];
-    k
-    sig_temp = load(fullfile(data_dir, 'phase_cal', [num2str(x(k)) '.mat']));
-    sig = [sig.' (sig_temp.rawData).'].';
-%     sig = sig);
-%     sig = demodulate_to_baseband(sig, IF_sig, fs);
-    for ch=1:4
-        % Frequency domain optimal filtering
-        N = length(sig(:,ch));
-        TX_FFT = fftshift(fft(sig(:,ch)));
-
-        % Design a rectangular filter in the frequency domain
-        freq_axis = linspace(-fs/2, fs/2-fs/N, N);
-        rect_filter = abs(freq_axis) <= 35e6;
-
-        % Apply the filter
-        TX_FFT_filtered = TX_FFT .* (rect_filter.');
-%         TX_FFT_filtered = ifftshift(TX_FFT_filtered);
-
-
-        % Convert back to time domain
-        sig(:,ch) = ifft(ifftshift(TX_FFT_filtered));
-        drawnow
-%         pause(0.1)
+max_angle = 60;
+scan_step = 1;
+L = 6;
+mu = 1e-10;
+assert(mod(max_angle, options.GridStep) == 0, 'GridStep must divide 60 degrees.');
+calAngles = -max_angle:options.GridStep:max_angle;
+scan = -max_angle:scan_step:max_angle;
+for k = 1:numel(calAngles)
+    file = fullfile(options.DataDir, 'phase_cal', sprintf('%d.mat', calAngles(k)));
+    data = load(file, 'rawData');
+    sig = bandLimit(data.rawData, fs, 35e6);
+    if k == 1
+        meas_mat = zeros(size(sig,1), num_elements, numel(calAngles));
     end
-    plot(linspace(-fs/(2*1e6),fs/(2*1e6),length(sig(:,1))),medfilt1(db(abs(fftshift(fft(sig(:,:))))),1));
+    assert(size(sig,1) == size(meas_mat,1), 'Calibration records must have equal length.');
     meas_mat(:,:,k) = sig;
-    drawnow
 end
-%%
-iterpulation_axis = -max_aperature:interpulation_resolution:max_aperature;
-[meas_mat_iqcomp, steering_correction, angle_claibration_src, angle_claibration_intrp, ACD_params_out_mat, IQ_delay_mat, phase_mat, alpha_mat] = ...
-    phase_pattern_generator_IQ_comp(meas_mat,max_aperature,scanning_resolution,...
-    interpulation_resolution,num_elements,lambda,d, ...
-    5, 1, fs, IF_sig, BW, [], zeros(4,25));
-%%
-iterpulation_axis = -max_aperature:interpulation_resolution:max_aperature;
-[steering_correction, angle_claibration_src, angle_claibration_intrp] = phase_pattern_generator((meas_mat),max_aperature,scanning_resolution,...
-    interpulation_resolution,num_elements,lambda,d);
-%% plot patterns
-figure(6);
-hold on
-plot(iterpulation_axis,angle_claibration_intrp,LineStyle="-", LineWidth=3);
-title('Phase Pattern');
-xlabel('DOA (deg)');
-ylabel('Phase (deg)');
-legend('Ant 1','Ant 2','Ant 3','Ant 4', Location='nw');
-set(gca, fontsize=15);
-grid on;
-%%
-norm_sig = zeros(num_elements, length(x));
-for k=1:length(x)
-    sig = meas_mat_iqcomp(:,:,k);
-%     norm_sig(:,k) = 10*log10((vecnorm(sig/2).^2/(50*length(sig(:,1)))));
-    norm_sig(:,k) = 10*log10(std(sig));
+
+%% Use the same captures for phase and gain
+if options.IQ
+    [meas_mat, steering_correction, ~, phase_interp] = phase_pattern_generator_IQ_comp( ...
+        meas_mat, max_angle, options.GridStep, scan_step, num_elements, lambda, d, L, mu);
+else
+    meas_mat = meas_mat - mean(meas_mat, 1);
+    [steering_correction, ~, phase_interp] = phase_pattern_generator( ...
+        meas_mat, max_angle, options.GridStep, scan_step, num_elements, lambda, d);
 end
-norm_sig_pow = 10.^(norm_sig/10);
-iterpulation_axis = (-max_aperature:interpulation_resolution:max_aperature);
-pow_claibration_src = norm_sig_pow;
-pow_claibration_intrp(:,1) = spline(-60:scanning_resolution:60,pow_claibration_src(1,:), iterpulation_axis);
-pow_claibration_intrp(:,2) = spline(-60:scanning_resolution:60,pow_claibration_src(2,:), iterpulation_axis);
-pow_claibration_intrp(:,3) = spline(-60:scanning_resolution:60,pow_claibration_src(3,:), iterpulation_axis);
-pow_claibration_intrp(:,4) = spline(-60:scanning_resolution:60,pow_claibration_src(4,:), iterpulation_axis);
-pow_claibration_intrp = pow_claibration_intrp/(pow_claibration_src(1,7));
-figure(8);
-hold on;
-plot(iterpulation_axis,db(pow_claibration_intrp)/2,LineStyle="-", LineWidth=3);
-% plot(iterpulation_axis,pow_new,LineStyle="--", LineWidth=3);
-title('Power Pattern');
-xlabel('DOA (deg)');
-ylabel('Power (dBm)');
-legend('Ant 1','Ant 2','Ant 3','Ant 4', Location='nw');
-set(gca, fontsize=15)
-grid on;
-
-%% test on different measurmetns (SINGEL + INTERFERER)
-max_peak=2;
-sig_desired = [];
-sample_range = 4;
-time_res = 1;
-intrf = [];
-filt_size = 6;
-sig_temp = load(fullfile(data_dir, 'diff_if_sig_1_1v_int1_50_12dbm_int2_m50_1v_ofdms20.mat'), 'saveFile');
-sig = [];
-for k=20:20
-    sig = [sig.' (sig_temp.saveFile(k).raw).'].';
+% Interpolate RMS amplitude, referenced to channel 1 at broadside.
+amplitude = squeeze(sqrt(mean(abs(meas_mat).^2, 1)));
+gain = spline(calAngles, amplitude, scan).' / amplitude(1,calAngles == 0);
+assert(all(isfinite(gain) & gain > 0, 'all'), ...
+    'Invalid interpolated gain. Check the calibration sweep and IQ step size.');
+result.scan = scan;
+result.phaseDeg = -phase_interp;
+result.steering = steering_correction;
+result.gain = gain;
+if options.Plot
+    figure;
+    tiledlayout(2,1);
+    nexttile;
+    plot(scan, result.phaseDeg, 'LineWidth', 1.5);
+    ylabel('Relative phase (deg)');
+    legend('Ant 1','Ant 2','Ant 3','Ant 4', 'Location', 'best');
+    grid on
+    nexttile;
+    plot(scan, 20*log10(gain), 'LineWidth', 1.5);
+    ylabel('Relative gain (dB)');
+    xlabel('Arrival angle (deg)');
+    grid on
 end
-% sig = flip(sig, 2);
-% sig = conj(sig);
-BW = 40e6;
-%     sig = demodulate_to_baseband(sig, -50e6, fs);
-    for ch=1:4
-        % Frequency domain optimal filtering
-        N = length(sig(:,ch));
-        TX_FFT = fftshift(fft(sig(:,ch)));
+if options.Capture == ""
+    return
+end
 
-        % Design a rectangular filter in the frequency domain
-        freq_axis = linspace(-fs/2, fs/2-fs/N, N);
-        rect_filter = abs(freq_axis) <= (100e6);
-%         rect_filter = (freq_axis) <= (-60e6);
-
-        % Apply the filter
-        TX_FFT_filtered = TX_FFT .* (rect_filter.');
-%         TX_FFT_filtered = ifftshift(TX_FFT_filtered);
-
-
-        % Convert back to time domain
-        sig(:,ch) = ifft(ifftshift(TX_FFT_filtered));
+%% IQ compensation of the signal and interferers
+data = load(fullfile(options.DataDir, options.Capture), 'saveFile');
+assert(isfield(data, 'saveFile') && isfield(data.saveFile, 'raw') && ...
+    numel(data.saveFile) >= options.Record, 'Expected saveFile(Record).raw in the capture.');
+raw = bandLimit(data.saveFile(options.Record).raw, fs, 100e6);
+sig = raw;
+if options.IQ
+    for ch = 1:num_elements
+        w_opt = zeros(L,1);
+        for step = options.SignalSteps
+            [sig(:,ch), w_opt] = adaptiveIQCompensation(raw(:,ch), step*eye(L), w_opt);
+        end
     end
-sig_wo_comp=sig;
-% ss_1 = q.w_opt_diff_if_sig_m40_1v_int_10_12dbm_ofdms20.
-ss_1 = 8e-11;
-ss_2 = 2e-10;
-ss_3 = 5e-11;
-[sig(:,1), w_opt1, w_opt_vec1] = adaptiveIQCompensation(sig_wo_comp(:,1),eye(filt_size)*ss_1,   zeros(filt_size, 1));
-[sig(:,2), w_opt2, w_opt_vec2] = adaptiveIQCompensation(sig_wo_comp(:,2),eye(filt_size)*ss_1,   zeros(filt_size, 1));
-[sig(:,3), w_opt3, w_opt_vec3] = adaptiveIQCompensation(sig_wo_comp(:,3),eye(filt_size)*ss_1,   zeros(filt_size, 1));
-[sig(:,4), w_opt4, w_opt_vec4] = adaptiveIQCompensation(sig_wo_comp(:,4),eye(filt_size)*ss_1,   zeros(filt_size, 1));
-[sig(:,1), w_opt1, w_opt_vec1] = adaptiveIQCompensation(sig_wo_comp(:,1),eye(filt_size)*ss_2,  w_opt1);
-[sig(:,2), w_opt2, w_opt_vec2] = adaptiveIQCompensation(sig_wo_comp(:,2),eye(filt_size)*ss_2,  w_opt2);
-[sig(:,3), w_opt3, w_opt_vec3] = adaptiveIQCompensation(sig_wo_comp(:,3),eye(filt_size)*ss_2,  w_opt3);
-[sig(:,4), w_opt4, w_opt_vec4] = adaptiveIQCompensation(sig_wo_comp(:,4),eye(filt_size)*ss_2,  w_opt4);
-[sig(:,1), w_opt1, w_opt_vec1] = adaptiveIQCompensation(sig_wo_comp(:,1),eye(filt_size)*ss_3,  w_opt1);
-[sig(:,2), w_opt2, w_opt_vec2] = adaptiveIQCompensation(sig_wo_comp(:,2),eye(filt_size)*ss_3,  w_opt2);
-[sig(:,3), w_opt3, w_opt_vec3] = adaptiveIQCompensation(sig_wo_comp(:,3),eye(filt_size)*ss_3,  w_opt3);
-[sig(:,4), w_opt4, w_opt_vec4] = adaptiveIQCompensation(sig_wo_comp(:,4),eye(filt_size)*ss_3,  w_opt4);
-
-%%
-% mvdr
-% sig = q.w_opt_diff_if_sig_m40_1v_int_10_12dbm_ofdms20.sig_WIQC_WOGPC_WOBF;
-sig_final = sig/sqrt(length(sig));
-% sig_final = sig_wo_comp/sqrt(length(sig));
-Rx = sig_final'*sig_final;    %Data covarivance matrix
-Rx_Inv = Rx^(-1);           %Inverse of covariance matrix
-scan_axis = -max_aperature:max_aperature;
-A = zeros(num_elements,1);
-for t=1:length(scan_axis)
-    A = exp(-1j*pi*(0:num_elements-1)'*sind(scan_axis(t)));
-    A_fixed = A.*steering_correction(t,:)';
-    sig_final_fixed = sig./(pow_claibration_intrp(t, :));
-    Rx_fixed = sig_final_fixed'*sig_final_fixed;    %Data covarivance matrix
-    Rx_Inv_fixed = Rx_fixed^(-1);           %Inverse of covariance matrix
-    B_fixed = A_fixed'*(Rx_fixed\A_fixed);
-    B = A'*(Rx\A);
-    yspec(t) = 10*log10(abs(1/B));
-    yspec_fixed(t) = 10*log10(abs(1/B_fixed));
 end
-[~,ind] = findpeaks(yspec);
-ang = scan_axis(ind);
-[~,ind] = findpeaks(yspec_fixed);
-ang_fixed = scan_axis(ind);
-% sig_correction = steering_correction(ind(max_peak),:);
-sig_correction = steering_correction(find(scan_axis==2),:);
-pow_correction = (pow_claibration_intrp(find(scan_axis==2), :));
-%
-%
-% estimator = phased.MVDREstimator2D('SensorArray',ula, 'AzimuthScanAngles',scan_axis,...
-%             'ElevationScanAngles',0, 'OperatingFrequency',fc, 'NumSignals', 2);
-% [yspec_mvdr] = estimator(sig_final);
-% min_ref_pic = min(yspec_fixed);
-figure(40);
-hold on;
-plot(scan_axis, yspec-min(yspec), LineWidth=2);
-plot(scan_axis, yspec_fixed-min(yspec_fixed),LineWidth=2);
-% plot(scan_axis, yspec_mvdr,LineWidth=2);
+sig = sig - mean(sig, 1);
+assert(all(isfinite(sig), 'all'), 'IQ adaptation diverged. Check input scale and SignalSteps.');
 
-legend('Distorted W IQ COMP', 'Fixed W IQ COMP', 'Distorted WO IQ COMP', ...
-    'Fixed WO IQ COMP');
-ylabel('P_{MVDR} (dB)');
-xlabel('\theta (Deg)');
-set(gca, fontsize=16)
-grid on
-sig_final_tmp = sig_final;
-intrf_tmp =   intrf;
-sig_tmp = sig;
-%% Use PC Beamformer (for the case of SINR < ~10 dB + High SNR)
-sig_final = conj(sig_correction).*sig_final_tmp./pow_correction;
-% sig_final = sig_final_tmp;
-% sig_final = sig_final_tmp./pow_correction;
-% intrf = conj(sig_correction).*intrf_tmp;
-% sig_final = conj(sig_correction).*sig_tmp;
-%
-% sig_final = sig_final_tmp;
-% intrf = intrf_tmp;
-% sig = sig_tmp;
-R = cov(sig_final);
-npc = 3;
-src_angle = 2;
-intrf_angle = 50;
-%
+%% MVDR with and without gain and phase calibration
+% For R = X' * X / (N-1), the steering vectors use the negative phase.
+% Moving the gain from X to the steering vector allows one solve for the scan.
+R = cov(sig);
+assert(rcond(R) > eps, 'The capture covariance is singular.');
+A = exp(-1j*pi*(0:num_elements-1)' * sind(scan));
+A_fixed = A .* steering_correction' .* gain.';
+result.mvdrRaw = mvdrSpectrum(R, A);
+result.mvdr = mvdrSpectrum(R, A_fixed);
+[~, peaks] = findpeaks(result.mvdr, 'SortStr', 'descend', 'NPeaks', options.Components);
+result.angles = scan(peaks);
+if options.PeakRank > 0
+    assert(options.PeakRank <= numel(peaks), 'Requested MVDR peak was not detected.');
+    look = peaks(options.PeakRank);
+else
+    look = find(scan == options.LookAngle, 1);
+    assert(~isempty(look), 'LookAngle must be in the range -60 to 60 degrees.');
+end
+result.lookAngle = scan(look);
 
-[w, R_r] = pc_beamformer_dev(R, npc, num_elements, src_angle);
+%% Correct the data at the selected direction before rank reduction
+corrected = sig .* conj(steering_correction(look,:)) ./ gain(look,:);
+[w, result.R_r] = pc_beamformer_dev(cov(corrected), options.Components, num_elements, result.lookAngle);
+assert(all(isfinite(w)) && norm(w) > 0, 'The selected direction has no usable response.');
+result.weights = w / norm(w) * sqrt(num_elements);
+result.beamformed = corrected * result.weights';
 
-w = (w)/norm(w)*2;
+if options.Plot
+    figure;
+    tiledlayout(3,1);
+    nexttile;
+    plot(scan, [result.mvdrRaw; result.mvdr].', 'LineWidth', 1.5);
+    legend('Uncalibrated', 'Calibrated', 'Location', 'best');
+    ylabel('MVDR (dB)');
+    xlabel('Arrival angle (deg)');
+    grid on
+    nexttile;
+    ula = phased.ULA('NumElements',num_elements,'ElementSpacing',d);
+    p = pattern(ula, fc, scan, 0, 'Weights', result.weights.', ...
+        'CoordinateSystem','rectangular', 'Type','directivity');
+    plot(scan, p-max(p), 'LineWidth', 1.5);
+    xline(result.lookAngle, '--');
+    ylabel('Relative response (dB)');
+    xlabel('Arrival angle (deg)');
+    grid on
+    nexttile;
+    N = size(raw,1);
+    freq = (-floor(N/2):ceil(N/2)-1)*fs/N;
+    S = abs(fftshift(fft([raw, corrected, result.beamformed], [], 1), 1));
+    S = [mean(S(:,1:4),2), mean(S(:,5:8),2), S(:,9)];
+    S = movmedian(S, min(200, N), 1);
+    plot(freq/1e6, 20*log10(max(S,realmin)/max(S(:,1))));
+    legend('Input', 'Corrected', 'Beamformed', 'Location', 'best');
+    xlabel('Frequency (MHz)');
+    ylabel('Relative magnitude (dB)');
+    xlim([-100 100]);
+    grid on
+end
+end
 
-figure(80);
-hold on;
-p = pattern(ula,fc,scan_axis,0,...
-    'Weights',w.','CoordinateSystem','rectangular',...
-    'Type','directivity');
-plot(scan_axis, p-max(p)+db(2), LineWidth=2);
-% plot(-60:60, bp1, LineWidth=2);
-% plot(-60:60, bp2, LineWidth=2);
-% plot(-60:60, bp3, LineWidth=2);
-% plot(-60:60, bp4, LineWidth=2);
+function sig = bandLimit(raw, fs, limit)
+validateattributes(raw, {'numeric'}, {'2d','ncols',4,'nonempty','finite'});
+N = size(raw,1);
+assert(N >= 6, 'Each channel needs at least six samples.');
+freq = (-floor(N/2):ceil(N/2)-1)*fs/N;
+F = fftshift(fft(double(raw), [], 1), 1);
+F(abs(freq) > limit,:) = 0;
+sig = ifft(ifftshift(F, 1), [], 1);
+end
 
-sig_gain = pattern(ula,fc,src_angle,0,...
-    'Weights',w.','CoordinateSystem','rectangular',...
-    'Type','directivity');
-intrf_gain = pattern(ula,fc,intrf_angle,0,...
-    'Weights',w.','CoordinateSystem','rectangular',...
-    'Type','directivity');
-iso = sig_gain - intrf_gain;
-xline(src_angle,  Color='green', LineWidth=2);
-xline(intrf_angle, Color='red', LineWidth=2);
-sig_final_bf = conj(w*sig_final');
-% sig_bf = conj(w*sig');
-% intrf_bf = conj(w*intrf');
-xlim([-90,90]);
-% title(['PC Beamformer ', ' SNR = ', num2str(0), ' dB, ', 'iso = ', num2str(iso, 3 ), ' dB']);
-grid on;
-axis tight;
-ylabel('Directivity (dBi)');
-xlabel('\theta^\circ');
-set(gca, "FontSize",16)
-% hold off;
-
-% %% plot signal after BF
-fsize=16;
-figure(12);
-hold on;
-
-sig_final_bf_ref = medfilt1(db(abs(fftshift(fft((sig_final_bf))))), 1500);
-sig_final_bf_ref = sig_final_bf_ref(end-15000);
-sig_final_ref = medfilt1(db(mean(abs(fftshift(fft((sig_final)))),2)), 1500);
-sig_final_ref = sig_final_ref(end-15000);
-sig_wo_comp_ref = medfilt1(db(mean(abs(fftshift(fft((sig_wo_comp)))),2)), 1500);
-sig_wo_comp_ref = sig_wo_comp_ref(end-15000);
-% sig_final_bf = loaded.w_opt_diff_if_sig_m40_1v_int_10_12dbm_ofdms20.sig_WIQC_WGPC_WBF;
-
-plot(linspace(-fs/(2*1e6),fs/(2*1e6),length(sig(:,1))),medfilt1(db(abs(fftshift(fft((sig_final_bf))))), 200)-sig_final_bf_ref+1, LineWidth=2);
-plot(linspace(-fs/(2*1e6),fs/(2*1e6),length(sig(:,1))),medfilt1(db(mean(abs(fftshift(fft((sig_final)))),2)), 200)-sig_final_ref, LineWidth=2);
-plot(linspace(-fs/(2*1e6),fs/(2*1e6),length(sig(:,1))),medfilt1(db(mean(abs(fftshift(fft((sig_wo_comp)))),2)), 200)-sig_wo_comp_ref, LineWidth=2);
-% sig_final_bf=loaded.w_opt_diff_if_sig_m40_1v_int_10_12dbm_ofdms20.sig_WIQC_WGPC_WBF;
-xlim([-100,100]);
-ylim([-10, 50]);
-% legend('ch4 train comp', 'ch4 test comp', 'ch4 train', 'ch4 test');
-% legend( 'BF WO correction', 'WO BF (mean channel)','BF WO correction');
-% legend( 'PC - BF', 'WO - BF','WO BF (mean channel)');
-legend( 'PC - BF W G/P correction W IQ comp', 'WO BF W IQ comp', 'WO - BF WO IQ comp', 'PC - BF WO G/P correction W IQ comp', 'WO BF W IQ comp', 'PC - BF W G/P correction WO IQ comp');
-
-
-xlabel('Frequency (MHz)')
-ylabel('Power (dBm/Hz)')
-set(gca, "FontSize", fsize)
-grid on;
+function spectrum = mvdrSpectrum(R, A)
+power = 1 ./ real(sum(conj(A) .* (R \ A), 1));
+spectrum = 10*log10(power / max(power));
+end

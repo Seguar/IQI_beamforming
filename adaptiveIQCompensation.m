@@ -1,32 +1,21 @@
 function [y, w_opt, w_opt_vec] = adaptiveIQCompensation(x, M, w)
-    % adaptiveIQCompensation - Compensates for IQ imbalance adaptively.
-    %
-    % Inputs:
-    % x - Signal with IQ imbalance (complex vector)
-    % M - Step size matrix (diagonal matrix of size NxN)
-    % w - Initial weights vector (complex vector of size N)
-    %
-    % Outputs:
-    % y - Compensated signal (complex vector)
-    % w_opt - Optimal weights (complex vector)
+% Blind adaptive IQ compensation on a single complex channel.
+% M is the diagonal step-size matrix. Use w_opt to warm-start another pass.
+% The first L-1 samples are zero while the L-tap delay line fills.
+x = x(:);
+w_opt = w(:);
+L = numel(w_opt);
+y = zeros(size(x));
+if nargout > 2
+    w_opt_vec = zeros(L, numel(x));
+end
 
-    % Length of the input signal
-    x = x.';
-    N = length(w);
-    y = zeros(size(x));
-    w_opt = w;
-
-    % Adaptive compensation loop
-    for n = N:length(x)
-        n
-        % Input vector including the conjugate term
-        x_vec = x(n:-1:n-N+1).';
-
-        % Calculate output using current weights
-        y(n) = x(n) + w_opt.'* conj(x_vec);
-
-        % Update weights adaptively.
-        w_opt = w_opt - M * y(n:-1:n-N+1).' * (y(n));
+for n = L:numel(x)
+    idx = n:-1:n-L+1;
+    y(n) = x(n) + w_opt.' * conj(x(idx));
+    w_opt = w_opt - M * y(idx) * y(n);
+    if nargout > 2
         w_opt_vec(:,n) = w_opt;
     end
+end
 end
